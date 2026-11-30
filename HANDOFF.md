@@ -1,6 +1,10 @@
 # 当前状态
 
-**未发布、未提交（2026-11-30）：双锚点，旧残段不再卡住缓存。** 用户反映长会话每次压缩后上下文越涨越大、缓存重写很贵。样本会话 `01a22785…`（EFMI reshade，Opus）：17:52 的折叠在受保护区截断，留下 `m00479–m00502`（15.8K），模型一直没折它；锚点只标最早可压缩范围之前，于是之后五次折叠后的首请求都只读到 24,652 缓存、重发 60–79K。
+已发布 **v0.5.1**（2026-11-30，提交 `17de3a4`，tag `v0.5.1`，GitHub Release 和 npm 都已发布）。发布前 `npm run check` 通过（源码测试 801 个、Lean 测试 27 个），`git diff --check` 通过，`npm pack --dry-run` 确认含 `lean/index.ts`；端到端（Sonnet 5.5，`pi --no-session --mode json`）读三个文件后压缩，结果有 `summaries written by cliproxyapi/gpt-6-luna (1/1)`，日志无 `compression-model-failed`。`docs/REDESIGN.md` 未跟踪，与本次无关，未提交。
+
+真实会话观察（完全重启 pi 后）：reshade 会话 A1=A2（当时无残段），折叠后首请求 cached 78,542、未缓存 18,226；Documents 会话日志出现 `lateRef=m00519`，但那次折叠从 A1（m00512）开始，A2 用不上，首请求 cached 17,188、未缓存 23,894，与单锚点相同。A2 真正生效（只折较新历史、A1 前仍有残段）的真实样本还没有。
+
+**v0.5.1 内容：双锚点，旧残段不再卡住缓存。** 用户反映长会话每次压缩后上下文越涨越大、缓存重写很贵。样本会话 `01a22785…`（EFMI reshade，Opus）：17:52 的折叠在受保护区截断，留下 `m00479–m00502`（15.8K），模型一直没折它；锚点只标最早可压缩范围之前，于是之后五次折叠后的首请求都只读到 24,652 缓存、重发 60–79K。
 
 试过并放弃：(1) 在 nudge/压缩结果里点名残段，催模型一起折（依赖模型配合，三轮修补仍有漏网形态：截断尾段、跨块空洞、`endRef` 不等于实际覆盖）；(2) 压缩时自动并入旧残段（Oracle 第三轮：出站摘要展示、`acpFolded` 回放、分支守卫、T3/重试语义都要改，且是有损自动折叠）。现方案（Oracle 第四轮有条件同意）：`src/fold-anchor.ts` 新增 `laterAnchorStart`，`src/index.ts` 每轮记两个 ref——A1 = 最早可行范围起点（原逻辑），A2 = 活跃块实际覆盖（`effectiveMessageIds`）最大 ref 之后的第一个可压缩 ref（内核的范围会跨过块，起点可能在前沿之前，所以取 `max(start, frontier+1)`）。两者各打一个 `cache_control`，相同落点只打一次。活跃块集合变化后的第一轮两个 ref 都沿用上一轮（上一请求正是在那里写的缓存；新位置可能超出 20 块回看窗）。删除了残段提示（`strandedRanges*`），保留 `clarifyProtectedWarning`。
 
