@@ -12,6 +12,15 @@
 // may not accept it, so it is opt-in.
 // When no range remains (right after the last fold) src/index.ts keeps the
 // previous start: the prefix before it is unchanged and already cached.
+// A second anchor goes before the earliest range after everything already
+// folded (laterAnchorStart). Older ranges left behind (cut at the protected
+// zone, skipped, or holes a fold stepped over) keep the first anchor early;
+// without the second, every fold of newer history re-sent everything after
+// them (a real session read 24.7K cached and re-sent 60–79K after each of five
+// folds). With both, a fold of new history reads up to the second anchor and
+// a fold of a left-behind range up to the first. CLIProxyAPI keeps at most 4
+// breakpoints (system, latest message, these two) and drops the earliest
+// message breakpoint first, i.e. the first anchor.
 
 // The host appends exactly one ref tag at the END of a user text part or a
 // tool output; tags quoted elsewhere in text (e.g. a user pasting old output)
@@ -58,6 +67,28 @@ function itemRefs(item: unknown): number[] {
     if (m) refs.push(Number(m[1]));
   }
   return refs;
+}
+
+/** First compressible ref past every message the active blocks actually
+ *  cover (`coveredRefs`: refs of their effectiveMessageIds; a block's endRef
+ *  is the requested boundary, which the fold may not reach). A kernel range
+ *  can start before the frontier and run past it (it steps over blocks), so
+ *  the answer may be a ref inside a range rather than a range start; the
+ *  anchor only compares ref numbers. undefined when nothing lies past it. */
+export function laterAnchorStart(ranges: Array<{ startRef: string; endRef: string }>, coveredRefs: Iterable<string>): string | undefined {
+  let frontier = -Infinity;
+  for (const ref of coveredRefs) {
+    const n = refNumber(ref);
+    if (n !== undefined && n > frontier) frontier = n;
+  }
+  let best = Infinity;
+  for (const r of ranges) {
+    const start = refNumber(r.startRef);
+    const end = refNumber(r.endRef);
+    if (start === undefined || end === undefined || end <= frontier) continue;
+    best = Math.min(best, Math.max(start, frontier + 1));
+  }
+  return Number.isFinite(best) ? `m${String(best).padStart(5, "0")}` : undefined;
 }
 
 /** Earliest ref by numeric order (refs may outgrow 5 digits). */

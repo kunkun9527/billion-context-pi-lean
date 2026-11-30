@@ -27,13 +27,17 @@ import { liveOnlyTailCached } from "./live-only-tail.js";
 import { prepareHistoryForSend, finalizeOutboundMessages } from "./outbound.js";
 import { buildAcpSystemPrompt } from "./system-prompt.js";
 import { applyStripImages } from "./strip-images.js";
-import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, type FoldAnchorMode } from "./fold-anchor.js";
+import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, laterAnchorStart, type FoldAnchorMode } from "./fold-anchor.js";
 
-// compress.claudeFoldAnchor: earliest viable compressible start ref
-// per session, recorded by the context transform for the next provider request.
-// Sticky: a turn with no viable range keeps the previous start, because the
-// prefix before it is unchanged and was cached by the previous request.
-const foldAnchorStart = new Map<string, string>();
+// compress.claudeFoldAnchor: per session, the earliest viable compressible
+// start ref and the earliest one past everything already folded (see
+// src/fold-anchor.ts), recorded by the context transform for the next
+// provider request. Each is sticky: a turn with no candidate keeps the
+// previous ref, because the prefix before it is unchanged and was cached by
+// the previous request. The first turn after a fold keeps both refs even when
+// new candidates exist: the previous request wrote cache entries exactly
+// there, and a new position further on may sit beyond the 20-block lookback.
+const foldAnchorStart = new Map<string, { early?: string; late?: string; blocks: string }>();
 const foldAnchorLogged = new Map<string, string>();
 
 /** Drop the anchor start when the history it was measured against may change
@@ -257,15 +261,22 @@ function wireBeforeProviderRequest(pi: ExtensionAPI, runtime: AcpRuntime, standD
     }
     const anchorMode = claudeFoldAnchorOn(runtime, ctx);
     if (anchorMode) {
-      const startRef = foldAnchorStart.get(sid);
+      const starts = foldAnchorStart.get(sid);
+      const startRef = starts?.early;
       const anchor = applyFoldAnchor(body ?? event.payload, startRef, anchorMode);
-      const outcome = { sid, startRef: startRef ?? null, index: anchor.index ?? null, reason: anchor.reason ?? "marked" };
+      if (anchor.body) body = anchor.body;
+      const lateRef = starts?.late !== undefined && starts.late !== startRef ? starts.late : undefined;
+      const late = lateRef ? applyFoldAnchor(body ?? event.payload, lateRef, anchorMode) : undefined;
+      if (late?.body) body = late.body;
+      const outcome = {
+        sid, startRef: startRef ?? null, index: anchor.index ?? null, reason: anchor.reason ?? "marked",
+        ...(late ? { lateRef, lateIndex: late.index ?? null, lateReason: late.reason ?? "marked" } : {}),
+      };
       const key = JSON.stringify(outcome);
       if (foldAnchorLogged.get(sid) !== key) {
         foldAnchorLogged.set(sid, key);
         logInfo("fold-anchor", outcome);
       }
-      if (anchor.body) body = anchor.body;
     }
     return body;
   });
@@ -414,8 +425,19 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       const turn = runtime.core.processTurn({ messages: coreMessages, state, config, tokenCount });
       if (claudeFoldAnchorOn(runtime, ctx)) {
         const ranges = viableRanges(turn.nudge?.compressibleRanges ?? []);
-        const start = earliestRef(ranges.map((r) => r.startRef));
-        if (start) foldAnchorStart.set(sid, start);
+        const active = turn.state.blocks.filter((b) => b.active);
+        const blocks = active.map((b) => b.blockId).join(",");
+        const prev = foldAnchorStart.get(sid);
+        if (prev && prev.blocks !== blocks) {
+          foldAnchorStart.set(sid, { ...prev, blocks });
+        } else {
+          const covered = active.flatMap((b) => b.effectiveMessageIds.map((id) => turn.state.messageRefs.byRaw[id] ?? ""));
+          foldAnchorStart.set(sid, {
+            early: earliestRef(ranges.map((r) => r.startRef)) ?? prev?.early,
+            late: laterAnchorStart(ranges, covered) ?? prev?.late,
+            blocks,
+          });
+        }
       }
       idle?.noteNudge(sid, turn.nudge);
       // Lean: emergency truncation must not cut the latest user message,

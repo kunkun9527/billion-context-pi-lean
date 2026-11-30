@@ -707,7 +707,7 @@ async function handleCompress(args: CompressArgs, runtime: AcpRuntime, ctx: Exte
     for (const b of newBlocks) lines.push(summaryFingerprintLine(b.blockId, b.summary));
   }
   if (dedicated.note) lines.push(`${dedicated.warn ? "⚠️" : "ℹ️"} ${dedicated.note}`);
-  if (warnings.length > 0) lines.push("⚠️ " + warnings.join("; "));
+  if (warnings.length > 0) lines.push("⚠️ " + warnings.map(clarifyProtectedWarning).join("; "));
   if (errors.length > 0) lines.push("Errors: " + errors.join("; "));
   // #420: carry the post-compression snapshot so a same-turn follow-up
   // compress has its refs without a planning acp_status call. Computed from
@@ -723,6 +723,15 @@ async function handleCompress(args: CompressArgs, runtime: AcpRuntime, ctx: Exte
     }
   }
   return lines.join("\n");
+}
+
+const PROTECTED_FOREVER = "do not target them in another compress call.";
+
+/** The kernel's protected-zone warning reads as a permanent ban, so models
+ *  never folded such messages once they aged out of the zone (a real session
+ *  kept a 15.8K range for five folds). They are protected only while recent. */
+export function clarifyProtectedWarning(warning: string): string {
+  return warning.replace(PROTECTED_FOREVER, "do not target them while they are recent; once a later range list shows them again and you no longer need them, fold them with your next batch.");
 }
 
 /** Header for the post-fold range list. Below the model's minimum benefit

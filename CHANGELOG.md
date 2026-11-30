@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.1 (2026-11-30)
+
+- fix: older ranges left between compressed blocks no longer cap the Claude prompt cache for every later fold. The fold anchor marks the earliest compressible range, so while such a range stays unfolded, every fold re-sent everything after it uncached. In a real Opus session a fold stopped at the protected zone and left `m00479–m00502` (15.8K) behind; the model never folded it, and the first request after each of the last five folds read only 24.7K cached tokens and re-sent 60–79K. A second anchor now marks the first compressible message past everything the active blocks actually cover (their effective messages, not the requested end ref, which a fold cut at the recent zone does not reach), so folding newer history reads up to it and folding the left-behind range reads up to the first anchor. The first request after a fold keeps both anchors where the previous request wrote the cache. Checked against CLIProxyAPI 8.1.8 with Sonnet and Opus: changing content after the second anchor read 17,673 of 25,683 tokens from cache, changing content between the anchors read 8,478 (the first anchor). The protected-zone warning after a cut fold no longer reads as a permanent ban: it says not to target those messages while they are recent, and to fold them with a later batch once they show up in a range list.
+
 ## v0.5.0 (2026-11-26)
 
 - feat: the recent zone size is configurable. `preserveRecentMessages` (default 5) and `preserveRecentTokens` (default 5000) are now read from acp.json and appear in the `/acp-config` panel as Recent messages and Recent tokens. Messages in the recent zone are kept out of compress ranges; emergency truncation keeps protecting the last `preserveRecentMessages` raw messages, as before. Both are global; values that are not non-negative integers warn and are ignored. Before this, both were fixed in code and acp.json could not change them.

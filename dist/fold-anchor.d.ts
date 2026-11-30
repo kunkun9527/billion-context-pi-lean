@@ -8,6 +8,16 @@ export declare function claudeFoldAnchorMode(setting: FoldAnchorSetting | undefi
     api?: string;
     id?: string;
 } | undefined): FoldAnchorMode | undefined;
+/** First compressible ref past every message the active blocks actually
+ *  cover (`coveredRefs`: refs of their effectiveMessageIds; a block's endRef
+ *  is the requested boundary, which the fold may not reach). A kernel range
+ *  can start before the frontier and run past it (it steps over blocks), so
+ *  the answer may be a ref inside a range rather than a range start; the
+ *  anchor only compares ref numbers. undefined when nothing lies past it. */
+export declare function laterAnchorStart(ranges: Array<{
+    startRef: string;
+    endRef: string;
+}>, coveredRefs: Iterable<string>): string | undefined;
 /** Earliest ref by numeric order (refs may outgrow 5 digits). */
 export declare function earliestRef(refs: string[]): string | undefined;
 export interface FoldAnchorOutcome {

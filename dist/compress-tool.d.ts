@@ -58,6 +58,10 @@ export declare function isCompressNoopText(text: string): boolean;
 export declare function blockSpanLabel(block: CompressionBlock, state: CompressionState): string;
 export declare function summaryFingerprintLine(blockId: string, summary: string): string;
 export declare function tierReadyHint(state: CompressionState, config: ReturnType<AcpRuntime["configFor"]>): string;
+/** The kernel's protected-zone warning reads as a permanent ban, so models
+ *  never folded such messages once they aged out of the zone (a real session
+ *  kept a 15.8K range for five folds). They are protected only while recent. */
+export declare function clarifyProtectedWarning(warning: string): string;
 /** Header for the post-fold range list. Below the model's minimum benefit
  *  (the same bar that silences nudges and idle compact) it says to stop. */
 export declare function remainingRangesHeader(nudge: NudgeDecision | undefined, config: {

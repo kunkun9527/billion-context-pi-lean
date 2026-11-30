@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef } from "../src/fold-anchor.js";
+import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, laterAnchorStart } from "../src/fold-anchor.js";
 import { resolveCompress } from "../src/config.js";
 import { createAcpExtension } from "../src/index.js";
 import { rm } from "node:fs/promises";
@@ -180,6 +180,7 @@ test("anchor start is sticky when no range remains, and resets on /tree and sess
 
   await context();
   await compress("tc1", "m00001", "m00001");
+  await context(); // the first turn after a fold keeps the previous start
   await context(); // earliest viable start is now m00002
   assert.ok(marked(await send(), 1), "anchor before m00002 marks the m00001 item");
 
@@ -189,6 +190,7 @@ test("anchor start is sticky when no range remains, and resets on /tree and sess
   assert.ok(marked(await send(), 1), "the next turn records the start again");
 
   await compress("tc2", "m00002", "m00003");
+  await context();
   await context(); // nothing viable remains
   assert.ok(marked(await send(), 1), "no range left: keep the previous start");
   // The kept start is rescanned against each payload, not a saved index.
@@ -198,5 +200,64 @@ test("anchor start is sticky when no range remains, and resets on /tree and sess
 
   for (const h of handlers.get("session_tree") ?? []) await h({ type: "session_tree" }, ctx);
   assert.equal(await send(), undefined, "/tree drops the remembered start");
+  await rm(`${stateFile}.acp.json`, { force: true });
+});
+
+// A range left behind among the blocks (cut at the protected zone, skipped,
+// or a hole a fold stepped over) keeps the first anchor early; the second
+// anchor goes past everything already folded so new folds keep that prefix.
+
+test("laterAnchorStart: first compressible ref past the actually covered frontier", () => {
+  const r = (startRef: string, endRef: string) => ({ startRef, endRef });
+  const ranges = [r("m00479", "m00502"), r("m00550", "m00560"), r("m00601", "m00700")];
+  // A block that asked for m00508–m00612 but stopped at m00600; m00550 is a hole inside it.
+  assert.equal(laterAnchorStart(ranges, ["m00358", "m00478", "m00508", "m00560", "m00600"]), "m00601");
+  assert.equal(laterAnchorStart(ranges, []), "m00479", "nothing folded: same as the first anchor");
+  assert.equal(laterAnchorStart(ranges, ["m00700"]), undefined, "nothing past the frontier");
+  // Kernel ranges step over blocks: m00001–m00005 with m00002 folded continues past it.
+  assert.equal(laterAnchorStart([r("m00001", "m00005")], ["m00002"]), "m00003");
+  assert.equal(laterAnchorStart([r("m99990", "m100005")], ["m99999"]), "m100000", "numeric across digit widths");
+});
+
+test("a second anchor follows the folded frontier past a range left behind", async () => {
+  const { api, handlers } = captureApi();
+  createAcpExtension({ modelContextLimit: 200_000, preserveRecentMessages: 1 })(api as any);
+  const stateFile = tmpPath("pai-acp-fold-anchor-late.session.json");
+  await rm(`${stateFile}.acp.json`, { force: true });
+  const BIG = "中".repeat(6000);
+  const ctx = hookCtx([1, 2, 3, 4, 5, 6].map((n) => entry(`e${n}`, BIG)), stateFile);
+  const context = () => handlers.get("context")![0]!({ type: "context", messages: [] }, ctx);
+  const payload = () => ({
+    model: "claude-test",
+    input: [{ role: "developer", content: "sys" }, ...[0, 1, 3, 5, 9].map((n) => user(`u${n}` + tag(`m0000${n}`)))],
+  });
+  const send = () => handlers.get("before_provider_request")![0]!({ type: "before_provider_request", payload: payload() }, ctx);
+  const compress = async (id: string, startId: string, endId: string) => {
+    const tool = api.tools.find((t: any) => t.name === "compress")!;
+    const out = await tool.execute(id, { content: [{ startId, endId, summary: `folded ${startId}-${endId} for the two-anchor test with enough summary length` }] }, undefined, undefined, ctx);
+    const text = typeof out === "string" ? out : out.content?.[0]?.text ?? String(out);
+    assert.match(text, /blocks: b\d+=/, text);
+  };
+  const markedAt = (out: any) => out.input.flatMap((_: unknown, i: number) => (marked(out, i) ? [i] : []));
+
+  await context();
+  assert.deepEqual(markedAt(await send()), [1], "nothing folded: both anchors coincide, one mark");
+
+  await compress("tc1", "m00002", "m00002"); // m00001 is left behind
+  await context();
+  assert.deepEqual(markedAt(await send()), [1], "first turn after a fold keeps the anchors the cache was written at");
+  await context();
+  assert.deepEqual(markedAt(await send()), [1, 2], "then before m00001 and before m00003");
+
+  await compress("tc2", "m00003", "m00004");
+  await context();
+  assert.deepEqual(markedAt(await send()), [1, 2], "held for one turn");
+  await context();
+  assert.deepEqual(markedAt(await send()), [1, 3], "the second anchor moves to before m00005");
+
+  await compress("tc3", "m00005", "m00005");
+  await context();
+  await context(); // only m00001 remains, behind the frontier: the second anchor keeps its ref
+  assert.deepEqual(markedAt(await send()), [1, 3]);
   await rm(`${stateFile}.acp.json`, { force: true });
 });

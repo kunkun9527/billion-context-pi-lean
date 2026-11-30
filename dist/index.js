@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-WQM27EAF.js";
+} from "./chunk-XENZHXYQ.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -18680,7 +18680,7 @@ async function handleCompress(args, runtime, ctx, toolCallId, signal, tools = []
     for (const b2 of newBlocks) lines.push(summaryFingerprintLine(b2.blockId, b2.summary));
   }
   if (dedicated.note) lines.push(`${dedicated.warn ? "\u26A0\uFE0F" : "\u2139\uFE0F"} ${dedicated.note}`);
-  if (warnings.length > 0) lines.push("\u26A0\uFE0F " + warnings.join("; "));
+  if (warnings.length > 0) lines.push("\u26A0\uFE0F " + warnings.map(clarifyProtectedWarning).join("; "));
   if (errors.length > 0) lines.push("Errors: " + errors.join("; "));
   if (blocksCreated > 0) {
     const afterSnapshot = compressibleSnapshotText(afterTurn.nudge);
@@ -18689,6 +18689,10 @@ async function handleCompress(args, runtime, ctx, toolCallId, signal, tools = []
     }
   }
   return lines.join("\n");
+}
+var PROTECTED_FOREVER = "do not target them in another compress call.";
+function clarifyProtectedWarning(warning) {
+  return warning.replace(PROTECTED_FOREVER, "do not target them while they are recent; once a later range list shows them again and you no longer need them, fold them with your next batch.");
 }
 function remainingRangesHeader(nudge, config) {
   const remaining = viableRanges(nudge?.compressibleRanges ?? []).reduce((sum, r) => sum + r.tokens, 0);
@@ -20222,7 +20226,7 @@ function resolveActivePack(adapter, cwd, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.5.0";
+    return "0.5.1";
   } catch {
     return "dev";
   }
@@ -21088,7 +21092,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.5.0" ? `billion-context-pi@${"0.5.0"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.5.1" ? `billion-context-pi@${"0.5.1"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -21589,6 +21593,21 @@ function itemRefs(item) {
     if (m2) refs.push(Number(m2[1]));
   }
   return refs;
+}
+function laterAnchorStart(ranges, coveredRefs) {
+  let frontier = -Infinity;
+  for (const ref of coveredRefs) {
+    const n = refNumber(ref);
+    if (n !== void 0 && n > frontier) frontier = n;
+  }
+  let best = Infinity;
+  for (const r of ranges) {
+    const start = refNumber(r.startRef);
+    const end = refNumber(r.endRef);
+    if (start === void 0 || end === void 0 || end <= frontier) continue;
+    best = Math.min(best, Math.max(start, frontier + 1));
+  }
+  return Number.isFinite(best) ? `m${String(best).padStart(5, "0")}` : void 0;
 }
 function earliestRef(refs) {
   let best;
@@ -22466,7 +22485,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     const sid = ctx.sessionManager.getSessionId();
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.5.0" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.5.1" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(ctx.cwd);
     } catch (e) {
@@ -22509,15 +22528,25 @@ function wireBeforeProviderRequest(pi, runtime, standDownIfProxied) {
     }
     const anchorMode = claudeFoldAnchorOn(runtime, ctx);
     if (anchorMode) {
-      const startRef = foldAnchorStart.get(sid);
+      const starts = foldAnchorStart.get(sid);
+      const startRef = starts?.early;
       const anchor = applyFoldAnchor(body ?? event.payload, startRef, anchorMode);
-      const outcome = { sid, startRef: startRef ?? null, index: anchor.index ?? null, reason: anchor.reason ?? "marked" };
+      if (anchor.body) body = anchor.body;
+      const lateRef = starts?.late !== void 0 && starts.late !== startRef ? starts.late : void 0;
+      const late = lateRef ? applyFoldAnchor(body ?? event.payload, lateRef, anchorMode) : void 0;
+      if (late?.body) body = late.body;
+      const outcome = {
+        sid,
+        startRef: startRef ?? null,
+        index: anchor.index ?? null,
+        reason: anchor.reason ?? "marked",
+        ...late ? { lateRef, lateIndex: late.index ?? null, lateReason: late.reason ?? "marked" } : {}
+      };
       const key = JSON.stringify(outcome);
       if (foldAnchorLogged.get(sid) !== key) {
         foldAnchorLogged.set(sid, key);
         logInfo("fold-anchor", outcome);
       }
-      if (anchor.body) body = anchor.body;
     }
     return body;
   });
@@ -22596,8 +22625,19 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle) {
       const turn = runtime.core.processTurn({ messages: coreMessages, state, config, tokenCount });
       if (claudeFoldAnchorOn(runtime, ctx)) {
         const ranges = viableRanges(turn.nudge?.compressibleRanges ?? []);
-        const start = earliestRef(ranges.map((r) => r.startRef));
-        if (start) foldAnchorStart.set(sid, start);
+        const active = turn.state.blocks.filter((b2) => b2.active);
+        const blocks = active.map((b2) => b2.blockId).join(",");
+        const prev = foldAnchorStart.get(sid);
+        if (prev && prev.blocks !== blocks) {
+          foldAnchorStart.set(sid, { ...prev, blocks });
+        } else {
+          const covered = active.flatMap((b2) => b2.effectiveMessageIds.map((id) => turn.state.messageRefs.byRaw[id] ?? ""));
+          foldAnchorStart.set(sid, {
+            early: earliestRef(ranges.map((r) => r.startRef)) ?? prev?.early,
+            late: laterAnchorStart(ranges, covered) ?? prev?.late,
+            blocks
+          });
+        }
       }
       idle?.noteNudge(sid, turn.nudge);
       const userGuard = protectLatestUserMessage(coreMessages, turn.messages, config, tokenCount);

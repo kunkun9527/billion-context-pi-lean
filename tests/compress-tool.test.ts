@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
-import type { CompressionBlock, CompressionState } from "acp-kernel";
+import { assignRefs, createCore, createInitialState, defaultConfig, type CompressionBlock, type CompressionState, type CoreMessage } from "acp-kernel";
 import { createAcpExtension } from "../src/index.js";
-import { blockSpanLabel, compressPanelBlocks, isCompressNoopText, isCompressSuccessText, summaryFingerprintLine, remainingRangesHeader } from "../src/compress-tool.js";
+import { blockSpanLabel, compressPanelBlocks, isCompressNoopText, isCompressSuccessText, summaryFingerprintLine, remainingRangesHeader, clarifyProtectedWarning } from "../src/compress-tool.js";
 import { tmpPath } from "./tmp-path.js";
 
 // ─── helpers (mirror decompress-tool.test.ts) ──────────────────────────────
@@ -419,6 +419,27 @@ test("remainingRangesHeader says stop below the minimum benefit, optional above 
   assert.match(large, /^Remaining compressible ranges \(optional;.*all in one call/);
   // Default bar: max(5000, 1% of the limit), the same one nudges and idle compact use.
   assert.match(remainingRangesHeader(nudge(6_000), { modelContextLimit: 872_000, nudge: {} }), /below the 8\.7K minimum benefit/);
+});
+
+// The kernel's protected-zone warning read as a permanent ban: a real session
+// never folded such messages after they aged out (15.8K kept for five folds).
+test("clarifyProtectedWarning limits the ban to while the messages are recent", () => {
+  // Real kernel output, so a kernel wording change fails here instead of
+  // silently leaving the permanent-ban text in place.
+  const core = createCore();
+  const state = createInitialState();
+  const roles = (i: number): CoreMessage["role"] => (i > 7 ? "assistant" : i % 2 ? "user" : "assistant");
+  const messages: CoreMessage[] = Array.from({ length: 10 }, (_, i) => ({ id: `p${i + 1}`, role: roles(i + 1), contentType: "text", text: `body ${i + 1} `.repeat(120) }));
+  state.messageRefs = assignRefs(messages, { existing: state.messageRefs, nextIndex: 1 }).map;
+  const config = defaultConfig(200000, { preserveRecentMessages: 1, preserveRecentTokens: 0 });
+  const summary = "A detailed summary retaining the original findings and decisions, long enough to pass the summary gate.";
+  const applied = core.applyCompression({ messages, state, config, ranges: [{ startRef: "m00002", endRef: "m00009", summary }] });
+  const kernel = applied.result.warnings.find((w) => w.startsWith("Excluded"));
+  assert.ok(kernel, applied.result.warnings.join("; "));
+  const out = clarifyProtectedWarning(kernel);
+  assert.doesNotMatch(out, /do not target them in another compress call/);
+  assert.match(out, /do not target them while they are recent; once a later range list shows them again and you no longer need them, fold them with your next batch\. Range truncated/);
+  assert.equal(clarifyProtectedWarning("other warning"), "other warning");
 });
 
 // ─── #535 P1: per-block summary fingerprint lines ──────────────────────────
