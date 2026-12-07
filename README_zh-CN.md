@@ -107,6 +107,8 @@ ACP 不会自己动手压缩。已经做完的旧内容积累多了，它会在�
 | Summary model（摘要模型） | 谁来写摘要。`main model`：主模型自己写。`session`：用当前模型单独调用一次，复用它的缓存前缀。也可以选 Pi 能用的任意模型（按 Enter 列出，可打字过滤），比如便宜的模型。这个模型调用失败时，这段不压缩，下次再试。 | `main model` |
 | Idle compact（空闲压缩） | 你离开时，趁提示缓存还没过期压缩一次（[工作方式](#空闲压缩idle-compact)）。 | `off` |
 | Idle minutes（空闲分钟数） | 会话空闲多久后才压缩。设得比所用模型的缓存时长略短：30 分钟缓存就用 29。 | 29 |
+| Model idle compact（本模型空闲压缩） | 只对当前模型开关空闲压缩，优先于 Idle compact。缓存短或不稳定的模型可以单独关掉。 | `inherit` |
+| Model idle minutes（本模型空闲分钟数） | 只对当前模型设置空闲分钟数，优先于 Idle minutes：设得比这个模型的缓存时长略短。 | `inherit` |
 | Context threshold（上下文阈值） | 上下文超过模型窗口的这个比例后，提醒压缩会变勤：只要能腾出 Minimum benefit 就提醒，不再等 Nudge interval。调低让上下文常保小；调高允许它更满。它不是硬上限，上下文仍可能超过它。 | 75% |
 | Emergency threshold（紧急阈值） | 最后一道保险。上下文占到窗口的这个比例时，较早的大工具输出和长消息直接剪成开头和结尾，不写摘要，防止上下文爆掉；最新的几条（条数同 Recent messages）不动。设得比 Context threshold 低时，Context threshold 也跟着降到这个值，提醒压缩不会晚于截断；两者相等时在同一轮发生。 | 95% |
 | Nudge interval（提醒间隔） | 上下文还没到 Context threshold 时，旧内容攒到大约这么多 token 才提醒一次压缩。调大：提醒少，每次压得多；调小：频繁小压缩，上下文更精简。 | 50K |
@@ -117,7 +119,7 @@ ACP 不会自己动手压缩。已经做完的旧内容积累多了，它会在�
 | Claude fold anchor（Claude 折叠锚点） | 只对走 `*responses` API 的 Claude 模型生效。压缩后让提示缓存继续命中：给压缩不会动到的那部分历史打上缓存标记，下一次请求不用为它付全价。选 `tool-output` 时标记也可以打在工具输出上，通常能多缓存一些（需要 CLIProxyAPI 8.1.1 及以上，其他端点可能拒绝）。其他模型忽略。保存为 `compress.claudeFoldAnchor`。 | `on` |
 | Debug log（调试日志） | 在 `~/.pi/acp.log` 里额外记录详细事件，排查问题用。错误和主要事件始终会记。 | `off` |
 
-Context threshold、Nudge interval、Minimum benefit 跟模型的窗口和价格有关，所以面板只为**当前模型**设置它们；要改别的模型，先切换过去。选 `inherit`（继承）会去掉这个模型自己的值，改用 `acp.json` 里 provider 级或全局的值，都没有就用默认值。
+Model idle compact、Model idle minutes、Context threshold、Emergency threshold、Nudge interval、Minimum benefit 跟模型的缓存、窗口和价格有关，所以面板只为**当前模型**设置它们；要改别的模型，先切换过去。选 `inherit`（继承）会去掉这个模型自己的值，改用 `acp.json` 里 provider 级或全局的值，都没有就用默认值。
 
 **Nudge interval 不是上下文大小。**它只统计可以压缩的旧内容，而且用的是 ACP 自己的粗略估算，比实际计费的 token 少。所以收到提醒时，上下文大约等于“上次压缩后剩下的” + 约 1.9 × Nudge interval。我的 Opus 会话（1M 窗口，以中文为主）压缩后大约剩 54k：
 
@@ -138,17 +140,17 @@ Context threshold、Nudge interval、Minimum benefit 跟模型的窗口和价格
 - “有活动”指真实的模型请求：你发的消息，也包括子代理唤醒会话，所以后台长任务不会被当成空闲。
 - 每段空闲最多一轮。能腾出的空间不到 Minimum benefit、不在 TUI 或 RPC 模式、定时器晚触发超过 1 分钟（电脑睡眠）时跳过。
 - 这一轮里只能用 ACP 工具。期间你输入消息或子代理结果到达，它就变成普通轮次。
-- Idle minutes 对所有模型生效。缓存更短（比如 5 分钟）时，这一轮本身要按无缓存价读一次长上下文。
+- Idle minutes 对所有模型生效，除非用 Model idle minutes 给当前模型单独设值。设得比各模型的缓存时长略短；缓存更短（比如 5 分钟）时，这一轮本身要按无缓存价读一次长上下文。Model idle compact 还能单独为某个模型打开或关闭空闲压缩。
 
 ### 手动编辑 acp.json
 
 面板把设置存进 `~/.pi/acp.json`，文件里的其它设置原样保留。只有面板做不到的事才需要自己改文件：
 
 - **按项目设置**：`<项目>/.pi/acp.json` 优先于全局文件。面板显示实际生效的值，被项目文件覆盖时会提示。
-- **按 provider 设置**：三项压缩时机设置除了按模型，也能对整个 provider 或全局设置（[写法](CONFIGURATION.zh-CN.md#compressproviders--按-provider--按-model-覆盖)）。
-- **面板没有的选项**，比如 `compress.emergencyThresholdPercent`。完整列表见 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)，以下几项除外：`autoUpdate` 和 `ACP_AUTO_UPDATE` 已移除（用 `pi install` 更新）；已移除的委派配置（`delegate.*`、`displayUsage`、`delegatePrompt`）会被忽略；`promptSections.*` 会被忽略并提示一次，因为本分支注入自己的提示词。
+- **按 provider 设置**：按模型的设置也能对整个 provider 或全局设置，空闲压缩写在 `compress.providers.<provider>.idleCompact`（[写法](CONFIGURATION.zh-CN.md#compressproviders--按-provider--按-model-覆盖)）。
+- **面板没有的选项**，比如 `compress.stripImages`。完整列表见 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)，以下几项除外：`autoUpdate` 和 `ACP_AUTO_UPDATE` 已移除（用 `pi install` 更新）；已移除的委派配置（`delegate.*`、`displayUsage`、`delegatePrompt`）会被忽略；`promptSections.*` 会被忽略并提示一次，因为本分支注入自己的提示词。
 
-面板设置对应的键：Summary model 是 `compressionModelId`，Idle compact 是 `idleCompact.enabled`，Idle minutes 是 `idleCompact.idleMinutes`，Debug log 是 `debug`。
+面板设置对应的键：Summary model 是 `compressionModelId`，Idle compact 是 `idleCompact.enabled`，Idle minutes 是 `idleCompact.idleMinutes`，Model idle compact 和 Model idle minutes 是 `compress.providers.<provider>.models.<id>.idleCompact.enabled` / `.idleMinutes`，Debug log 是 `debug`。
 
 `/acp compact <provider/model>` 也能在命令行设置摘要模型（`/acp compact` 查看当前设置，`reset` 改回主模型）。
 

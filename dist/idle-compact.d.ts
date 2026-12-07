@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { NudgeDecision } from "acp-kernel";
 import type { AcpRuntime } from "./runtime.js";
+import { type AdapterConfig } from "./config.js";
 /**
  * Idle compaction check (Lean). After the session has been idle for
  * `idleMinutes` (default 29, just inside a 30-minute prompt cache), start one
@@ -27,6 +28,9 @@ export interface ResolvedIdleCompact {
     idleMinutes: number;
 }
 export declare function resolveIdleCompact(cfg: boolean | IdleCompactConfig | undefined): ResolvedIdleCompact;
+/** Effective idle compact for a model: top-level `idleCompact`, then
+ *  `compress.idleCompact` → provider → model, field-wise deepest-wins. */
+export declare function resolveIdleCompactFor(adapter: AdapterConfig, provider: string | undefined, modelId: string | undefined): ResolvedIdleCompact;
 export declare function idleCheckText(awayMinutes: number): string;
 export interface IdleCompactHandle {
     /** Record the last context event's compressible mass (context hook, every event). */

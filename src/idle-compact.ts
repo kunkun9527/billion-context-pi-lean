@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { NudgeDecision } from "acp-kernel";
 import { viableRanges } from "acp-kernel";
 import type { AcpRuntime } from "./runtime.js";
+import { mergeIdleCompact, resolveCompress, type AdapterConfig } from "./config.js";
 import { logInfo, logWarn } from "./log.js";
 
 /**
@@ -50,6 +51,12 @@ export function resolveIdleCompact(cfg: boolean | IdleCompactConfig | undefined)
   return { enabled: cfg.enabled === true, idleMinutes };
 }
 
+/** Effective idle compact for a model: top-level `idleCompact`, then
+ *  `compress.idleCompact` → provider → model, field-wise deepest-wins. */
+export function resolveIdleCompactFor(adapter: AdapterConfig, provider: string | undefined, modelId: string | undefined): ResolvedIdleCompact {
+  return resolveIdleCompact(mergeIdleCompact(adapter.idleCompact, resolveCompress(adapter.compress, provider, modelId).idleCompact));
+}
+
 export function idleCheckText(awayMinutes: number): string {
   return `[ACP idle compact] The user has been away for about ${awayMinutes} minutes. ` +
     "This is an automatic maintenance turn, not a user request: decide whether consumed history is worth compressing now, using the ranges listed below. " +
@@ -95,7 +102,8 @@ function isRealMessage(message: unknown): boolean {
 export function wireIdleCompact(pi: ExtensionAPI, runtime: AcpRuntime): IdleCompactHandle {
   let s = freshState();
 
-  const config = () => resolveIdleCompact(runtime.adapter.idleCompact);
+  // The model of the last run: model_select invalidates the anchor, so this is the model whose cache is warm.
+  const config = () => resolveIdleCompactFor(runtime.adapter, s.ctx?.model?.provider, s.ctx?.model?.id);
   const clearTimer = () => {
     if (s.timer) clearTimeout(s.timer);
     s.timer = undefined;

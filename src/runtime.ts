@@ -529,7 +529,16 @@ export function createRuntime(adapter: AdapterConfig): AcpRuntime {
     return { enabled: c.stripImages === true, keepRecent };
   }
 
-  async function reloadConfig(cwd: string): Promise<void> {
+  // Reloads run one at a time: concurrent ones (quick panel saves) could
+  // finish out of order and leave the adapter on an older file read.
+  let reloadChain: Promise<void> = Promise.resolve();
+  function reloadConfig(cwd: string): Promise<void> {
+    const run = reloadChain.then(() => reloadConfigNow(cwd));
+    reloadChain = run;
+    return run;
+  }
+
+  async function reloadConfigNow(cwd: string): Promise<void> {
     let user;
     try {
       user = await loadUserConfig(cwd);

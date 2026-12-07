@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-XENZHXYQ.js";
+} from "./chunk-2JDUNOKK.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -12235,8 +12235,21 @@ function mergeCompress(global, provider, model) {
     promptPack: model?.promptPack ?? provider?.promptPack ?? global?.promptPack,
     stripImages: model?.stripImages ?? provider?.stripImages ?? global?.stripImages,
     stripImagesKeepRecent: model?.stripImagesKeepRecent ?? provider?.stripImagesKeepRecent ?? global?.stripImagesKeepRecent,
-    claudeFoldAnchor: model?.claudeFoldAnchor ?? provider?.claudeFoldAnchor ?? global?.claudeFoldAnchor
+    claudeFoldAnchor: model?.claudeFoldAnchor ?? provider?.claudeFoldAnchor ?? global?.claudeFoldAnchor,
+    idleCompact: mergeIdleCompact(global?.idleCompact, provider?.idleCompact, model?.idleCompact)
   };
+}
+function idleLayer(v2) {
+  if (typeof v2 === "boolean") return { enabled: v2 };
+  return v2 && typeof v2 === "object" ? v2 : void 0;
+}
+function mergeIdleCompact(...layers) {
+  const out = {};
+  for (const layer of layers.map(idleLayer)) {
+    if (layer?.enabled !== void 0) out.enabled = layer.enabled;
+    if (layer?.idleMinutes !== void 0) out.idleMinutes = layer.idleMinutes;
+  }
+  return out;
 }
 function resolveCompress(compress, provider, modelId) {
   if (!compress) return {};
@@ -19670,7 +19683,13 @@ function createRuntime(adapter) {
     const keepRecent = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 5;
     return { enabled: c.stripImages === true, keepRecent };
   }
-  async function reloadConfig(cwd) {
+  let reloadChain = Promise.resolve();
+  function reloadConfig(cwd) {
+    const run = reloadChain.then(() => reloadConfigNow(cwd));
+    reloadChain = run;
+    return run;
+  }
+  async function reloadConfigNow(cwd) {
     let user;
     try {
       user = await loadUserConfig(cwd);
@@ -20226,7 +20245,7 @@ function resolveActivePack(adapter, cwd, provider, modelId, resolver) {
 }
 var HOST_VERSION = (() => {
   try {
-    return "0.5.1";
+    return "0.5.2";
   } catch {
     return "dev";
   }
@@ -21092,7 +21111,7 @@ async function statusReport(runtime, ctx) {
   const sessionTokens = !anchorStale && realUsage?.tokens && realUsage.tokens > 0 ? realUsage.tokens : defaultCountTokens(coreMessages.map((m2) => m2.text ?? "").join("\n")) + imageTokensTotal + thinkingTokensTotal;
   const viewTokens = adjustedTokenCount(runtime.core, coreMessages, state, config, sentTokens, imageTokens, fixedTokens);
   const turn = runtime.core.processTurn({ messages: coreMessages, state: structuredClone(state), config, tokenCount: displayTokenCount(viewTokens, measurement) });
-  const versionStr = "0.5.1" ? `billion-context-pi@${"0.5.1"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
+  const versionStr = "0.5.2" ? `billion-context-pi@${"0.5.2"} \xB7 pack: ${resolveSurfaceMeta(runtime.adapter, ctx?.cwd ?? process.cwd(), ctx?.model?.provider, ctx?.model?.id).pack}` : void 0;
   const text = buildStatusPanel({
     version: versionStr,
     tokenCount: sessionTokens,
@@ -21828,6 +21847,9 @@ function resolveIdleCompact(cfg) {
   }
   return { enabled: cfg.enabled === true, idleMinutes };
 }
+function resolveIdleCompactFor(adapter, provider, modelId) {
+  return resolveIdleCompact(mergeIdleCompact(adapter.idleCompact, resolveCompress(adapter.compress, provider, modelId).idleCompact));
+}
 function idleCheckText(awayMinutes) {
   return `[ACP idle compact] The user has been away for about ${awayMinutes} minutes. This is an automatic maintenance turn, not a user request: decide whether consumed history is worth compressing now, using the ranges listed below. Do not continue other work and do not call tools other than compress and acp_context. If nothing is worth compressing, reply with one short line.`;
 }
@@ -21841,7 +21863,7 @@ function isRealMessage(message) {
 }
 function wireIdleCompact(pi, runtime) {
   let s = freshState();
-  const config = () => resolveIdleCompact(runtime.adapter.idleCompact);
+  const config = () => resolveIdleCompactFor(runtime.adapter, s.ctx?.model?.provider, s.ctx?.model?.id);
   const clearTimer = () => {
     if (s.timer) clearTimeout(s.timer);
     s.timer = void 0;
@@ -22036,6 +22058,20 @@ function modelSettings(raw, scope) {
 function modelValue(adapter, scope, key) {
   return adapter.compress?.providers?.[scope.provider]?.models?.[scope.modelId]?.[key];
 }
+function modelIdle(adapter, scope) {
+  const v2 = modelValue(adapter, scope, "idleCompact");
+  if (typeof v2 === "boolean") return { enabled: v2 };
+  return v2 && typeof v2 === "object" ? v2 : {};
+}
+function writeModelIdle(raw, scope, key, value) {
+  const node = modelSettings(raw, scope);
+  if (typeof node.idleCompact === "boolean") node.idleCompact = { enabled: node.idleCompact };
+  const idle = obj(node, "idleCompact");
+  if (value === void 0) delete idle[key];
+  else idle[key] = value;
+  prune2(raw, [...modelPath(scope), "idleCompact"]);
+}
+var idleFor = (a, scope) => resolveIdleCompactFor(a, scope.provider, scope.modelId);
 function modelKeyItem(id, label, description, defaultValue, presets, format, parse, custom) {
   return {
     id,
@@ -22077,7 +22113,7 @@ var PANEL_ITEMS = [
   {
     id: "idleEnabled",
     label: "Idle compact",
-    description: "After the session has been idle for the set minutes, start one turn in which the main model decides whether to compress, so you come back to a shorter context instead of paying for a long uncached input.",
+    description: "After the session has been idle for the set minutes, start one turn in which the main model decides whether to compress, so you come back to a shorter context instead of paying for a long uncached input. All models; Model idle compact overrides it for the current model.",
     defaultValue: OFF,
     values: () => [ON, OFF],
     read: (a) => resolveIdleCompact(a.idleCompact).enabled ? ON : OFF,
@@ -22090,12 +22126,46 @@ var PANEL_ITEMS = [
     label: "Idle minutes",
     dependsOn: "idleEnabled",
     defaultValue: String(DEFAULT_IDLE_MINUTES),
-    description: `Idle time before the idle compact turn. Keep it a little under your models' prompt-cache lifetime, or that turn itself reads the context uncached.`,
+    description: `Idle time before the idle compact turn. Keep it a little under your models' prompt-cache lifetime, or that turn itself reads the context uncached. All models; Model idle minutes overrides it for the current model.`,
     values: (current) => withCurrent(["10", "15", "20", "25", "29", "45", "55"], current),
     custom: { min: 1, max: 1440, unit: "minutes" },
     read: (a) => String(resolveIdleCompact(a.idleCompact).idleMinutes),
     write(raw, value) {
       idleObject(raw).idleMinutes = Number(value);
+    }
+  },
+  {
+    id: "idleModelEnabled",
+    label: "Model idle compact",
+    description: "Idle compact for the current model only, overriding Idle compact. Turn it off for models whose prompt cache is short or unreliable. Current model only.",
+    defaultValue: INHERIT,
+    model: true,
+    values: () => [INHERIT, ON, OFF],
+    inherited: (a, scope) => `Inherited value: ${idleFor(a, scope).enabled ? ON : OFF}.`,
+    read(a, scope) {
+      const v2 = modelIdle(a, scope).enabled;
+      return v2 === true ? ON : v2 === false ? OFF : INHERIT;
+    },
+    write(raw, value, scope) {
+      writeModelIdle(raw, scope, "enabled", value === INHERIT ? void 0 : value === ON);
+    }
+  },
+  {
+    id: "idleModelMinutes",
+    label: "Model idle minutes",
+    dependsOn: "idleModelEnabled",
+    description: "Idle minutes for the current model only, overriding Idle minutes: a little under this model's prompt-cache lifetime. Current model only.",
+    defaultValue: INHERIT,
+    model: true,
+    custom: { min: 1, max: 1440, unit: "minutes" },
+    values: (current) => withCurrent([INHERIT, "4", "10", "15", "20", "25", "29", "45", "55"], current),
+    inherited: (a, scope) => `Inherited value: ${idleFor(a, scope).idleMinutes}.`,
+    read(a, scope) {
+      const v2 = modelIdle(a, scope).idleMinutes;
+      return typeof v2 === "number" ? String(v2) : INHERIT;
+    },
+    write(raw, value, scope) {
+      writeModelIdle(raw, scope, "idleMinutes", value === INHERIT ? void 0 : Number(value));
     }
   },
   modelKeyItem("maxContextLimit", "Context threshold", "When the context grows past this share of the window, the model is reminded to compress more often: whenever at least Minimum benefit could be freed, instead of waiting for Nudge interval. Not a hard cap: the context can still grow beyond it. Current model only.", "75%", ["40%", "45%", "50%", "60%", "70%", "75%", "80%"], pct2, (v2) => Number(v2.slice(0, -1)) / 100, PERCENT),
@@ -22219,7 +22289,7 @@ function makeConfigCommand(runtime, idle) {
         await ctx.ui.custom((tui, theme, _kb, done) => {
           const describe = (item, shown) => {
             const upstream = item.dependsOn && items.find((i) => i.id === item.dependsOn);
-            const extra = shown.locked && upstream ? `Turn on "${upstream.label}" to change this.` : item.model && shown.currentValue === INHERIT ? inheritedNote(item.id, effective) : "";
+            const extra = shown.locked && upstream ? `Turn on "${upstream.label}" to change this.` : item.model && shown.currentValue === INHERIT ? item.inherited ? item.inherited(runtime.adapter, scope) : inheritedNote(item.id, effective) : "";
             const own = item.custom && shown.values ? `
 Or type your own: ${rangeText(item.custom)}${item.model ? ", empty = inherit" : ""}.` : "";
             return `${extra ? `${item.description} ${extra}` : item.description}${own}
@@ -22257,13 +22327,14 @@ Default: ${item.defaultValue}.`;
             if (id === "compressionModelId") await runtime.setCompressionModelRef(value === MAIN_MODEL ? null : value);
             else await updateGlobalAcpConfig((raw) => applyPanelValue(raw, id, value, scope));
             await runtime.reloadConfig(cwd);
-            if (id === "idleEnabled" || id === "idleMinutes") idle?.rearm();
+            const isIdle = (i) => i.startsWith("idle");
+            if (isIdle(id)) idle?.rearm();
             const now = readPanelValue(runtime.adapter, id, scope);
             if (now !== value) {
               list.updateValue(id, now);
               ctx.ui.notify(`[ACP] Saved to the global config, but the project .pi/acp.json or a hand-written pattern decides this setting; in effect: ${now}`, "warning");
             }
-            for (const item of items.filter((i) => i.id === id || i.dependsOn === id)) {
+            for (const item of items.filter((i) => i.id === id || i.dependsOn === id || isIdle(id) && isIdle(i.id))) {
               const setting = settingItems.find((s) => s.id === item.id);
               const shown = panelDisplay(item, runtime.adapter, scope);
               setting.currentValue = shown.currentValue;
@@ -22485,7 +22556,7 @@ function wireSessionLifecycle(pi, runtime, standDownIfProxied) {
     const sid = ctx.sessionManager.getSessionId();
     forgetFoldAnchor(sid);
     const modelInfo = ctx.model;
-    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.5.1" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
+    logInfo("session", { event: "start", sid, cwd: ctx.cwd, debug: runtime.adapter.debug ?? null, version: true ? "0.5.2" : null, model: modelInfo?.id ?? null, modelApi: modelInfo?.api ?? null, contextWindow: modelInfo?.contextWindow ?? null });
     try {
       await runtime.reloadConfig(ctx.cwd);
     } catch (e) {

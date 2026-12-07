@@ -107,6 +107,8 @@ The panel lists these, most used first. Under the selected setting it shows what
 | Summary model | Who writes the summaries. `main model`: the main model writes them itself. `session`: the current model, in a separate call that reuses its cached prefix. Or pick any model Pi can use (Enter opens the list; type to filter), e.g. a cheap one. If that model's call fails, the range stays uncompressed and is tried again next time. | `main model` |
 | Idle compact | Compress once while you are away, before the prompt cache expires ([how it works](#idle-compact)). | `off` |
 | Idle minutes | How long the session must be idle first. Keep it a little under your models' cache lifetime: 29 fits a 30-minute cache. | 29 |
+| Model idle compact | Idle compact for the current model only, overriding Idle compact. Turn it off for models whose prompt cache is short or unreliable. | `inherit` |
+| Model idle minutes | Idle minutes for the current model only, overriding Idle minutes: a little under that model's cache lifetime. | `inherit` |
 | Context threshold | When the context grows past this share of the window, the model is reminded to compress more often: whenever at least Minimum benefit could be freed, instead of waiting for Nudge interval. Lower keeps the context small; higher lets it run fuller. Not a hard cap: the context can still grow beyond it. | 75% |
 | Emergency threshold | Last-resort safety net. Once the context reaches this share of the window, older big tool outputs and long messages are cut down to their beginning and end, with no summary, so the session does not overflow. The newest messages (as many as Recent messages) are left alone. If you set it below Context threshold, Context threshold drops to match, so compress reminders start no later than truncation; when the two are equal, both happen on the same turn. | 95% |
 | Nudge interval | Until Context threshold is reached, the model is reminded to compress only after about this many tokens of old content have piled up. Bigger: fewer reminders, more folded each time. Smaller: frequent small compressions, a leaner context. | 50K |
@@ -117,7 +119,7 @@ The panel lists these, most used first. Under the selected setting it shows what
 | Claude fold anchor | Claude models through a `*responses` API only. Keeps the prompt cache alive after a compress: the part of the history that compress won't touch gets a cache mark, so the next request doesn't pay full price for it again. `tool-output` may also put the mark on a tool output, which usually keeps more cached (needs CLIProxyAPI 8.1.1+; other endpoints may reject it). Other models ignore this. Saved as `compress.claudeFoldAnchor`. | `on` |
 | Debug log | Writes detailed events to `~/.pi/acp.log` for troubleshooting. Errors and the main events are always logged. | `off` |
 
-Context threshold, Nudge interval and Minimum benefit depend on the model's window and price, so the panel sets them for the **current model only**; switch models to set another one. `inherit` drops the model's own value; a provider-wide or global value from `acp.json`, or else the default, applies.
+Model idle compact, Model idle minutes, Context threshold, Emergency threshold, Nudge interval and Minimum benefit depend on the model's cache, window and price, so the panel sets them for the **current model only**; switch models to set another one. `inherit` drops the model's own value; a provider-wide or global value from `acp.json`, or else the default, applies.
 
 **Nudge interval is not a context size.** It counts only old content that can be compressed, measured by ACP's own rough estimate, which runs below the tokens you are billed for. So when the nudge appears, context is roughly what was left after the last compress plus about 1.9 × Nudge interval. In my Opus sessions (1M window, mostly Chinese), about 54k is left after a compress:
 
@@ -138,17 +140,17 @@ Coming back to a long session after the prompt cache expired means the first req
 - Activity means a real model request: your messages, and also a sub-agent waking the session, so long background work does not count as idle.
 - At most one such turn per idle period. Skipped when less than Minimum benefit could be reclaimed, outside the TUI and RPC modes, or when the timer fires more than a minute late (the machine slept).
 - During that turn only ACP tools may run. If you type or a sub-agent result arrives, it becomes a normal turn.
-- Idle minutes applies to every model. With a shorter cache (e.g. 5 minutes) that turn itself reads the long context uncached once.
+- Idle minutes applies to every model unless Model idle minutes sets the current model's own value. Set it a little under each model's cache lifetime; with a shorter cache (e.g. 5 minutes) that turn itself reads the long context uncached once. Model idle compact can also turn the check on or off for one model.
 
 ### Editing acp.json
 
 The panel saves to `~/.pi/acp.json` and keeps every other key there. Edit the file yourself only for what the panel cannot do:
 
 - **Per project:** `<project>/.pi/acp.json` overrides the global file. The panel shows the value in effect and warns when the project file overrides it.
-- **Per provider:** the three compression timing settings can also be set for a whole provider or globally, not only for one model ([how](CONFIGURATION.md#compressproviders--per-provider--per-model-overrides)).
-- **Options not in the panel**, e.g. `compress.emergencyThresholdPercent`. The full list is in [CONFIGURATION.md](CONFIGURATION.md), with these exceptions: `autoUpdate` and `ACP_AUTO_UPDATE` are gone (update with `pi install`); the removed delegation keys (`delegate.*`, `displayUsage`, `delegatePrompt`) are ignored; `promptSections.*` is ignored with a one-time warning, because this fork injects its own prompt.
+- **Per provider:** the per-model settings can also be set for a whole provider or globally, not only for one model; idle compact goes in `compress.providers.<provider>.idleCompact` ([how](CONFIGURATION.md#compressproviders--per-provider--per-model-overrides)).
+- **Options not in the panel**, e.g. `compress.stripImages`. The full list is in [CONFIGURATION.md](CONFIGURATION.md), with these exceptions: `autoUpdate` and `ACP_AUTO_UPDATE` are gone (update with `pi install`); the removed delegation keys (`delegate.*`, `displayUsage`, `delegatePrompt`) are ignored; `promptSections.*` is ignored with a one-time warning, because this fork injects its own prompt.
 
-Panel settings map to these keys: Summary model `compressionModelId`, Idle compact `idleCompact.enabled`, Idle minutes `idleCompact.idleMinutes`, Debug log `debug`.
+Panel settings map to these keys: Summary model `compressionModelId`, Idle compact `idleCompact.enabled`, Idle minutes `idleCompact.idleMinutes`, Model idle compact and Model idle minutes `compress.providers.<provider>.models.<id>.idleCompact.enabled` / `.idleMinutes`, Debug log `debug`.
 
 `/acp compact <provider/model>` sets the summary model from the command line (`/acp compact` shows it, `reset` returns to the main model).
 

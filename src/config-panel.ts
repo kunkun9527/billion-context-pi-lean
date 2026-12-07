@@ -3,7 +3,7 @@ import { getSelectListTheme, getSettingsListTheme } from "@earendil-works/pi-cod
 import { Container, Input, SelectList, SettingsList, Text, fuzzyFilter, getKeybindings, type Component, type SettingItem } from "@earendil-works/pi-tui";
 import type { AdapterConfig, CompressSettings } from "./config.js";
 import { DEFAULT_PRESERVE_RECENT_MESSAGES, DEFAULT_PRESERVE_RECENT_TOKENS, resolveCompress } from "./config.js";
-import { DEFAULT_IDLE_MINUTES, resolveIdleCompact, type IdleCompactHandle } from "./idle-compact.js";
+import { DEFAULT_IDLE_MINUTES, resolveIdleCompact, resolveIdleCompactFor, type IdleCompactConfig, type IdleCompactHandle } from "./idle-compact.js";
 import type { AcpRuntime } from "./runtime.js";
 import { SESSION_MODEL_REF } from "./compress-model.js";
 import { updateGlobalAcpConfig } from "./user-config.js";
@@ -40,6 +40,8 @@ export interface PanelItem {
   values?: (current: string) => string[];
   /** Number items: typing a number edits the value in place; it must be a whole number in this range. */
   custom?: NumberRange;
+  /** What applies while the item reads inherit; defaults to the resolved compress key of the same id. */
+  inherited?(adapter: AdapterConfig, scope: PanelScope): string;
   read(adapter: AdapterConfig, scope: PanelScope): string;
   write(raw: Raw, value: string, scope: PanelScope): void;
 }
@@ -120,6 +122,24 @@ function modelValue(adapter: AdapterConfig, scope: PanelScope, key: keyof Compre
   return adapter.compress?.providers?.[scope.provider!]?.models?.[scope.modelId!]?.[key];
 }
 
+function modelIdle(adapter: AdapterConfig, scope: PanelScope): IdleCompactConfig {
+  const v = modelValue(adapter, scope, "idleCompact");
+  if (typeof v === "boolean") return { enabled: v };
+  return v && typeof v === "object" ? (v as IdleCompactConfig) : {};
+}
+
+/** Set or (undefined) remove one field of the current model's idleCompact, pruning what is left empty. */
+function writeModelIdle(raw: Raw, scope: PanelScope, key: keyof IdleCompactConfig, value: boolean | number | undefined): void {
+  const node = modelSettings(raw, scope);
+  if (typeof node.idleCompact === "boolean") node.idleCompact = { enabled: node.idleCompact };
+  const idle = obj(node, "idleCompact");
+  if (value === undefined) delete idle[key];
+  else idle[key] = value;
+  prune(raw, [...modelPath(scope), "idleCompact"]);
+}
+
+const idleFor = (a: AdapterConfig, scope: PanelScope) => resolveIdleCompactFor(a, scope.provider, scope.modelId);
+
 /** Per-model compress keys: "inherit" removes the model-level key so the provider/global/kernel value applies. */
 function modelKeyItem(
   id: keyof CompressSettings,
@@ -174,7 +194,7 @@ export const PANEL_ITEMS: PanelItem[] = [
   {
     id: "idleEnabled",
     label: "Idle compact",
-    description: "After the session has been idle for the set minutes, start one turn in which the main model decides whether to compress, so you come back to a shorter context instead of paying for a long uncached input.",
+    description: "After the session has been idle for the set minutes, start one turn in which the main model decides whether to compress, so you come back to a shorter context instead of paying for a long uncached input. All models; Model idle compact overrides it for the current model.",
     defaultValue: OFF,
     values: () => [ON, OFF],
     read: (a) => (resolveIdleCompact(a.idleCompact).enabled ? ON : OFF),
@@ -187,12 +207,46 @@ export const PANEL_ITEMS: PanelItem[] = [
     label: "Idle minutes",
     dependsOn: "idleEnabled",
     defaultValue: String(DEFAULT_IDLE_MINUTES),
-    description: `Idle time before the idle compact turn. Keep it a little under your models' prompt-cache lifetime, or that turn itself reads the context uncached.`,
+    description: `Idle time before the idle compact turn. Keep it a little under your models' prompt-cache lifetime, or that turn itself reads the context uncached. All models; Model idle minutes overrides it for the current model.`,
     values: (current) => withCurrent(["10", "15", "20", "25", "29", "45", "55"], current),
     custom: { min: 1, max: 1440, unit: "minutes" },
     read: (a) => String(resolveIdleCompact(a.idleCompact).idleMinutes),
     write(raw, value) {
       idleObject(raw).idleMinutes = Number(value);
+    },
+  },
+  {
+    id: "idleModelEnabled",
+    label: "Model idle compact",
+    description: "Idle compact for the current model only, overriding Idle compact. Turn it off for models whose prompt cache is short or unreliable. Current model only.",
+    defaultValue: INHERIT,
+    model: true,
+    values: () => [INHERIT, ON, OFF],
+    inherited: (a, scope) => `Inherited value: ${idleFor(a, scope).enabled ? ON : OFF}.`,
+    read(a, scope) {
+      const v = modelIdle(a, scope).enabled;
+      return v === true ? ON : v === false ? OFF : INHERIT;
+    },
+    write(raw, value, scope) {
+      writeModelIdle(raw, scope, "enabled", value === INHERIT ? undefined : value === ON);
+    },
+  },
+  {
+    id: "idleModelMinutes",
+    label: "Model idle minutes",
+    dependsOn: "idleModelEnabled",
+    description: "Idle minutes for the current model only, overriding Idle minutes: a little under this model's prompt-cache lifetime. Current model only.",
+    defaultValue: INHERIT,
+    model: true,
+    custom: { min: 1, max: 1440, unit: "minutes" },
+    values: (current) => withCurrent([INHERIT, "4", "10", "15", "20", "25", "29", "45", "55"], current),
+    inherited: (a, scope) => `Inherited value: ${idleFor(a, scope).idleMinutes}.`,
+    read(a, scope) {
+      const v = modelIdle(a, scope).idleMinutes;
+      return typeof v === "number" ? String(v) : INHERIT;
+    },
+    write(raw, value, scope) {
+      writeModelIdle(raw, scope, "idleMinutes", value === INHERIT ? undefined : Number(value));
     },
   },
   modelKeyItem("maxContextLimit", "Context threshold", "When the context grows past this share of the window, the model is reminded to compress more often: whenever at least Minimum benefit could be freed, instead of waiting for Nudge interval. Not a hard cap: the context can still grow beyond it. Current model only.", "75%", ["40%", "45%", "50%", "60%", "70%", "75%", "80%"], pct, (v) => Number(v.slice(0, -1)) / 100, PERCENT),
@@ -334,7 +388,9 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
             const upstream = item.dependsOn && items.find((i) => i.id === item.dependsOn);
             const extra = shown.locked && upstream
               ? `Turn on "${upstream.label}" to change this.`
-              : item.model && shown.currentValue === INHERIT ? inheritedNote(item.id as keyof CompressSettings, effective) : "";
+              : item.model && shown.currentValue === INHERIT
+                ? item.inherited ? item.inherited(runtime.adapter, scope) : inheritedNote(item.id as keyof CompressSettings, effective)
+                : "";
             const own = item.custom && shown.values ? `\nOr type your own: ${rangeText(item.custom)}${item.model ? ", empty = inherit" : ""}.` : "";
             return `${extra ? `${item.description} ${extra}` : item.description}${own}\nDefault: ${item.defaultValue}.`;
           };
@@ -375,7 +431,8 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
             if (id === "compressionModelId") await runtime.setCompressionModelRef(value === MAIN_MODEL ? null : value);
             else await updateGlobalAcpConfig((raw) => applyPanelValue(raw, id, value, scope));
             await runtime.reloadConfig(cwd);
-            if (id === "idleEnabled" || id === "idleMinutes") idle?.rearm();
+            const isIdle = (i: string) => i.startsWith("idle");
+            if (isIdle(id)) idle?.rearm();
             const now = readPanelValue(runtime.adapter, id, scope);
             if (now !== value) {
               list.updateValue(id, now);
@@ -383,7 +440,8 @@ export function makeConfigCommand(runtime: AcpRuntime, idle: IdleCompactHandle |
             }
             // Refresh this item (a typed value joins its cycle) and lock or unlock items that
             // depend on this switch (SettingsList holds these objects by reference).
-            for (const item of items.filter((i) => i.id === id || i.dependsOn === id)) {
+            // Idle items also refresh each other: the model items show the inherited global values.
+            for (const item of items.filter((i) => i.id === id || i.dependsOn === id || (isIdle(id) && isIdle(i.id)))) {
               const setting = settingItems.find((s) => s.id === item.id)!;
               const shown = panelDisplay(item, runtime.adapter, scope);
               setting.currentValue = shown.currentValue;

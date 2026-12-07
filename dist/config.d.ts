@@ -57,6 +57,11 @@ export interface CompressSettings {
      *  function_call_output item there (needs CLIProxyAPI >= 8.1.1). Default: on
      *  (text parts only). Ignored for every other model or API. */
     claudeFoldAnchor?: boolean | "tool-output";
+    /** Idle compact override for this level (see src/idle-compact.ts). Merged
+     *  field-wise (enabled, idleMinutes) over the top-level `idleCompact`, so a
+     *  model can get its own minutes or be switched off. `true`/`false` set
+     *  `enabled` only. */
+    idleCompact?: boolean | IdleCompactConfig;
 }
 /** Per-provider compression overrides. Carries the same tuning fields as the
  *  global level, plus an optional per-model map keyed by model id. */
@@ -251,6 +256,8 @@ export declare function resolveRepetitionGuard(adapter: AdapterConfig): {
  *  provider → model). An undefined field at a deeper level does NOT clear a
  *  value set at a shallower level — only a defined value overrides. */
 export declare function mergeCompress(global?: CompressSettings, provider?: CompressSettings, model?: CompressSettings): CompressSettings;
+/** Field-wise deepest-wins merge of `idleCompact` layers, shallowest first. */
+export declare function mergeIdleCompact(...layers: (boolean | IdleCompactConfig | undefined)[]): IdleCompactConfig;
 /** Resolve the effective compression settings for the active model: global →
  *  provider (matched by Pi provider name) → model (matched by model id).
  *  Returns a CompressSettings whose fields are undefined when nothing is set

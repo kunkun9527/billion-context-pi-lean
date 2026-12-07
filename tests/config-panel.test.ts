@@ -29,6 +29,26 @@ test("applyPanelValue: idle settings, per-model compress keys, inherit prunes", 
   assert.equal("compressionModelId" in raw, false);
 });
 
+test("model idle items write compress.providers.<p>.models.<id>.idleCompact; inherit prunes", () => {
+  const raw: Record<string, any> = { idleCompact: { enabled: true }, compress: { providers: { cliproxyapi: { models: { "claude-opus-5-5": { idleCompact: false, nudgeGrowthTokens: 100_000 } } } } } };
+  const model = () => raw.compress?.providers?.cliproxyapi?.models?.["claude-opus-5-5"];
+  assert.equal(readPanelValue(raw as any, "idleModelEnabled", scope), "off", "boolean shorthand reads");
+  applyPanelValue(raw, "idleModelMinutes", "4", scope);
+  assert.deepEqual(model().idleCompact, { enabled: false, idleMinutes: 4 }, "shorthand becomes an object");
+  assert.equal(readPanelValue(raw as any, "idleModelMinutes", scope), "4");
+  applyPanelValue(raw, "idleModelEnabled", "on", scope);
+  assert.equal(model().idleCompact.enabled, true);
+  assert.equal(readPanelValue(raw as any, "idleEnabled", scope), "on", "global item untouched");
+  applyPanelValue(raw, "idleModelEnabled", "inherit", scope);
+  applyPanelValue(raw, "idleModelMinutes", "inherit", scope);
+  assert.deepEqual(model(), { nudgeGrowthTokens: 100_000 }, "empty idleCompact pruned, siblings kept");
+  assert.equal(readPanelValue(raw as any, "idleModelEnabled", scope), "inherit");
+  const item = PANEL_ITEMS.find((i) => i.id === "idleModelMinutes")!;
+  assert.equal(item.inherited!(raw as any, scope), "Inherited value: 29.");
+  assert.deepEqual(panelDisplay(item, { compress: { providers: { cliproxyapi: { models: { "claude-opus-5-5": { idleCompact: false } } } } } } as any, scope), { currentValue: "off", locked: true }, "locked while the model is off");
+  assert.equal(panelItemsFor({}).some((i) => i.id === "idleModelEnabled"), false, "hidden without a model");
+});
+
 test("Claude fold anchor is on by default; off writes compress.claudeFoldAnchor: false, on prunes it", () => {
   assert.equal(readPanelValue({}, "claudeFoldAnchor", scope), "on", "on by default");
   const raw: Record<string, any> = { compress: { promptPack: "lean" } };
@@ -228,7 +248,8 @@ test("/acp-config: ←→ step through presets, typing a number edits the value 
   const plain = () => component.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
   const savedRaw = async (check: (raw: any) => boolean, what: string) => {
     for (let i = 0; i < 100; i++) {
-      const raw = await readFile(file, "utf8").then(JSON.parse, () => ({}));
+      // A read can land mid-write (empty or cut JSON): that is "not saved yet".
+      const raw = await readFile(file, "utf8").then(JSON.parse).catch(() => ({}));
       if (check(raw)) return;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -270,6 +291,7 @@ test("/acp-config: ←→ step through presets, typing a number edits the value 
   component.handleInput("\x1b[A"); // moving away cancels the edit
   assert.doesNotMatch(plain(), /▏/);
   assert.deepEqual(notices, []);
+  await runtime.reloadConfig(dirname(file)); // reloads run in order: the save's own reload has finished
   assert.equal(runtime.adapter.preserveRecentMessages, 20);
   await rm(file, { force: true });
 });

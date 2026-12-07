@@ -25,6 +25,8 @@ export interface PanelItem {
     values?: (current: string) => string[];
     /** Number items: typing a number edits the value in place; it must be a whole number in this range. */
     custom?: NumberRange;
+    /** What applies while the item reads inherit; defaults to the resolved compress key of the same id. */
+    inherited?(adapter: AdapterConfig, scope: PanelScope): string;
     read(adapter: AdapterConfig, scope: PanelScope): string;
     write(raw: Raw, value: string, scope: PanelScope): void;
 }

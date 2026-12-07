@@ -2,7 +2,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { createAcpExtension } from "../src/index.js";
-import { DEFAULT_IDLE_MINUTES, IDLE_CHECK_CUSTOM_TYPE, IDLE_LATE_MS, resolveIdleCompact } from "../src/idle-compact.js";
+import { DEFAULT_IDLE_MINUTES, IDLE_CHECK_CUSTOM_TYPE, IDLE_LATE_MS, resolveIdleCompact, resolveIdleCompactFor } from "../src/idle-compact.js";
 import { tmpPath } from "./tmp-path.js";
 
 const LIMIT = 180_000;
@@ -32,7 +32,7 @@ const isNudge = (m: any) => {
   return t.includes("efficiency nudge to compress early") || t.includes("Context limit reached");
 };
 
-function harness(idleCompact: unknown, opts: { mode?: string; entries?: any[] } = {}) {
+function harness(idleCompact: unknown, opts: { mode?: string; entries?: any[]; compress?: any } = {}) {
   const handlers = new Map<string, ((event: any, ctx: any) => any)[]>();
   const sent: any[] = [];
   let idle = true;
@@ -46,7 +46,7 @@ function harness(idleCompact: unknown, opts: { mode?: string; entries?: any[] } 
     registerCommand() {},
     sendMessage(message: any, options: any) { sent.push({ message, options }); },
   };
-  createAcpExtension({ modelContextLimit: LIMIT, idleCompact: idleCompact as any })(api as any);
+  createAcpExtension({ modelContextLimit: LIMIT, idleCompact: idleCompact as any, compress: opts.compress })(api as any);
   const ctx = {
     mode: opts.mode ?? "tui",
     hasUI: false,
@@ -95,6 +95,45 @@ test("resolveIdleCompact: default off, 29 minutes, bad minutes fall back", () =>
   assert.deepEqual(resolveIdleCompact({ idleMinutes: 10 }), { enabled: false, idleMinutes: 10 });
   assert.deepEqual(resolveIdleCompact({ enabled: true, idleMinutes: 0 }), { enabled: true, idleMinutes: 29 });
   assert.deepEqual(resolveIdleCompact({ enabled: true, idleMinutes: "x" as any }), { enabled: true, idleMinutes: 29 });
+});
+
+test("resolveIdleCompactFor: top level, then compress, provider, model; field-wise, booleans set enabled", () => {
+  const adapter: any = {
+    idleCompact: { enabled: true, idleMinutes: 29 },
+    compress: {
+      providers: {
+        anthropic: { idleCompact: { idleMinutes: 55 }, models: { "claude-x": { idleCompact: { idleMinutes: 4 } }, "claude-off": { idleCompact: false } } },
+        openai: { idleCompact: false, models: { "gpt-on": { idleCompact: true } } },
+      },
+    },
+  };
+  assert.deepEqual(resolveIdleCompactFor(adapter, "zhipu", "glm"), { enabled: true, idleMinutes: 29 }, "no override: top level");
+  assert.deepEqual(resolveIdleCompactFor(adapter, undefined, undefined), { enabled: true, idleMinutes: 29 }, "no model: top level");
+  assert.deepEqual(resolveIdleCompactFor(adapter, "anthropic", "claude-y"), { enabled: true, idleMinutes: 55 }, "provider minutes, top-level switch");
+  assert.deepEqual(resolveIdleCompactFor(adapter, "anthropic", "claude-x"), { enabled: true, idleMinutes: 4 }, "model beats provider");
+  assert.deepEqual(resolveIdleCompactFor(adapter, "anthropic", "claude-off"), { enabled: false, idleMinutes: 55 }, "false turns only this model off");
+  assert.deepEqual(resolveIdleCompactFor(adapter, "openai", "gpt-other"), { enabled: false, idleMinutes: 29 });
+  assert.deepEqual(resolveIdleCompactFor(adapter, "openai", "gpt-on"), { enabled: true, idleMinutes: 29 }, "a model can turn it on under a disabled provider");
+  assert.deepEqual(resolveIdleCompactFor({ compress: { idleCompact: { enabled: true, idleMinutes: 10 } } }, "x", "y"), { enabled: true, idleMinutes: 10 }, "compress.idleCompact is a global level too");
+  assert.deepEqual(resolveIdleCompactFor({}, "x", "y"), { enabled: false, idleMinutes: 29 });
+});
+
+test("the current model's override sets the delay or turns the check off", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  t.after(() => mock.timers.reset());
+  const minutes = harness(enabled, { compress: { providers: { openai: { models: { "gpt-test": { idleCompact: { idleMinutes: 4 } } } } } } });
+  const off = harness(enabled, { compress: { providers: { openai: { idleCompact: false } } } });
+  const onlyModel = harness(undefined, { compress: { providers: { openai: { models: { "gpt-test": { idleCompact: true } } } } } });
+  for (const h of [minutes, off, onlyModel]) {
+    t.after(h.cleanup);
+    await h.run();
+  }
+  mock.timers.tick(4 * 60_000);
+  assert.equal(minutes.sent.length, 1, "model minutes apply");
+  assert.equal(onlyModel.sent.length, 0, "model on, top-level minutes still 29");
+  mock.timers.tick(FIRE_AT - 4 * 60_000);
+  assert.equal(onlyModel.sent.length, 1, "enabled for this model only");
+  assert.equal(off.sent.length, 0, "provider off");
 });
 
 test("idle check fires once after idleMinutes, forces the nudge, and guards tools", async (t) => {

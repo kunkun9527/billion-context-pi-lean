@@ -58,6 +58,11 @@ export interface CompressSettings {
    *  function_call_output item there (needs CLIProxyAPI >= 8.1.1). Default: on
    *  (text parts only). Ignored for every other model or API. */
   claudeFoldAnchor?: boolean | "tool-output";
+  /** Idle compact override for this level (see src/idle-compact.ts). Merged
+   *  field-wise (enabled, idleMinutes) over the top-level `idleCompact`, so a
+   *  model can get its own minutes or be switched off. `true`/`false` set
+   *  `enabled` only. */
+  idleCompact?: boolean | IdleCompactConfig;
 }
 
 /** Per-provider compression overrides. Carries the same tuning fields as the
@@ -282,7 +287,23 @@ export function mergeCompress(
     stripImages: model?.stripImages ?? provider?.stripImages ?? global?.stripImages,
     stripImagesKeepRecent: model?.stripImagesKeepRecent ?? provider?.stripImagesKeepRecent ?? global?.stripImagesKeepRecent,
     claudeFoldAnchor: model?.claudeFoldAnchor ?? provider?.claudeFoldAnchor ?? global?.claudeFoldAnchor,
+    idleCompact: mergeIdleCompact(global?.idleCompact, provider?.idleCompact, model?.idleCompact),
   };
+}
+
+function idleLayer(v: boolean | IdleCompactConfig | undefined): IdleCompactConfig | undefined {
+  if (typeof v === "boolean") return { enabled: v };
+  return v && typeof v === "object" ? v : undefined;
+}
+
+/** Field-wise deepest-wins merge of `idleCompact` layers, shallowest first. */
+export function mergeIdleCompact(...layers: (boolean | IdleCompactConfig | undefined)[]): IdleCompactConfig {
+  const out: IdleCompactConfig = {};
+  for (const layer of layers.map(idleLayer)) {
+    if (layer?.enabled !== undefined) out.enabled = layer.enabled;
+    if (layer?.idleMinutes !== undefined) out.idleMinutes = layer.idleMinutes;
+  }
+  return out;
 }
 
 /** Resolve the effective compression settings for the active model: global →
