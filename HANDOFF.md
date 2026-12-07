@@ -1,5 +1,13 @@
 # 当前状态
 
+**v0.5.2**（2026-12-07，提交 `1f94cf1`，tag `v0.5.2`，已推送，GitHub Release 和 npm 都已发布，issue #7 已回复并关闭）。npm 发布：账号 `ssk_dev`；npm 现在要求发布时开启 2FA，或使用勾选了 bypass 2FA 的 granular token。本机无 TTY，交互式的网页 OTP 走不通，这次用了用户提供的 granular token，已按用户要求存进 `~/.npmrc`，以后发布直接用（旧文件备份为 `~/.npmrc.bak-20261207`）。发布前 `npm run check` 连续 3 遍通过（源码测试 804 个、Lean 测试 27 个），`git diff --check` 通过，`npm pack --dry-run` 含 `lean/index.ts`。
+
+**v0.5.2 内容**：
+- issue #7：`idleCompact` 可以按 provider/模型设置。`compress.idleCompact`（`CompressSettings` 新字段）进入 `models > providers > global` 级联，逐字段合并在顶层 `idleCompact` 之上（`mergeIdleCompact`，`src/config.ts`；`resolveIdleCompactFor`，`src/idle-compact.ts`），按上一轮所用模型（`s.ctx.model`）解析。面板新增 Model idle compact / Model idle minutes（写 `compress.providers.<p>.models.<id>.idleCompact`，`PanelItem.inherited` 显示继承值）。
+- `runtime.reloadConfig` 改为排队执行：并发的重新加载可能乱序完成，留下旧值。
+- 面板测试“←→ step through presets”原先偶发失败，是测试自身的时序问题：`savedRaw` 读到写了一半的 JSON 时直接抛错；断言 `adapter` 时保存触发的重新加载还没跑完。已修测试（解析失败当作未保存；断言前 `await runtime.reloadConfig`），断言未放宽。试过把 `acp.json` 改成先写临时文件再 `rename` 的原子写，已撤回：Windows 上目标文件被别的句柄打开时 `rename` 会报 EPERM（测试里 3/3 失败），另一个 Pi 进程读文件时也会撞上。
+- README 原先把 `compress.emergencyThresholdPercent` 列为面板没有的选项（v0.5.0 起已在面板里），示例改为 `compress.stripImages`。
+
 已发布 **v0.5.1**（2026-11-30，提交 `17de3a4`，tag `v0.5.1`，GitHub Release 和 npm 都已发布）。发布前 `npm run check` 通过（源码测试 801 个、Lean 测试 27 个），`git diff --check` 通过，`npm pack --dry-run` 确认含 `lean/index.ts`；端到端（Sonnet 5.5，`pi --no-session --mode json`）读三个文件后压缩，结果有 `summaries written by cliproxyapi/gpt-6-luna (1/1)`，日志无 `compression-model-failed`。`docs/REDESIGN.md` 未跟踪，与本次无关，未提交。
 
 真实会话观察（完全重启 pi 后）：reshade 会话 A1=A2（当时无残段），折叠后首请求 cached 78,542、未缓存 18,226；Documents 会话日志出现 `lateRef=m00519`，但那次折叠从 A1（m00512）开始，A2 用不上，首请求 cached 17,188、未缓存 23,894，与单锚点相同。A2 真正生效（只折较新历史、A1 前仍有残段）的真实样本还没有。
